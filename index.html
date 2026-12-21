@@ -408,6 +408,8 @@ var Patterns = (function () {
   // Written in older-style JavaScript on purpose: TV browsers are often years out of date.
 
   var FEED = 'https://www.ashtoncentralmosque.com/api/prayer-times';
+  // A copy of the same feed, refreshed every few minutes by GitHub (see app/site/). Its certificate works on older TVs.
+  var BACKUP = 'https://realabuhasan.github.io/acm-prayer-app/prayer-times.json';
   var POLL_MS = 60 * 1000;         // how often to check the website
   var STALE_MS = 10 * 60 * 1000;   // show "Last updated" after this long without a good reply
   var SHIFT_MS = 3 * 60 * 1000;    // how often to nudge the layout (burn-in protection)
@@ -491,24 +493,38 @@ var Patterns = (function () {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) { /* storage unavailable */ }
   }
 
+  // Asks the website first. If that fails, asks the copy (BACKUP): many TVs refuse the website's security certificate.
   function poll() {
     if (polling) return;
     polling = true;
     lastPoll = Date.now();
-    var xhr = new XMLHttpRequest();
-    xhr.onloadend = function () {
-      polling = false;
-      if (xhr.status !== 200) return;
+    request(FEED, function (ok) {
+      if (ok) { polling = false; return; }
+      request(BACKUP, function () { polling = false; }, true);
+    });
+  }
+  function request(url, done, backup) {
+    var xhr = new XMLHttpRequest(), finished = false;
+    function end(ok) { if (!finished) { finished = true; done(ok); } }
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status !== 200) { end(false); return; }
       var fresh;
-      try { fresh = parse(JSON.parse(xhr.responseText)); } catch (e) { return; }  // keep the last good times
+      try { fresh = parse(JSON.parse(xhr.responseText)); } catch (e) { end(false); return; }  // keep the last good times
+      // The copy can be a few minutes behind: never let it replace newer times.
+      if (backup && data && fresh.date < data.date) { end(false); return; }
       fresh.updated = Date.now();
       data = fresh;
       save();
       render();
+      end(true);
     };
-    xhr.open('GET', FEED + '?t=' + lastPoll);
-    xhr.timeout = 20000;
-    xhr.send();
+    xhr.ontimeout = xhr.onerror = function () { end(false); };
+    try {
+      xhr.open('GET', url + '?t=' + lastPoll);
+      xhr.timeout = 20000;
+      xhr.send();
+    } catch (e) { end(false); }
   }
 
   // ---- Drawing ----
