@@ -1,0 +1,28 @@
+# Copies the mosque's prayer times feed to prayer-times.json on this site every 10 minutes.
+# Many TVs refuse the mosque website's security certificate (ISRG Root X2) but accept github.io's,
+# so the display falls back to this copy. Put here by publish_site.py in acm-prayer-display.
+name: Copy prayer times
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: copy-prayer-times
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch, check and save
+        run: |
+          curl -fsS --retry 3 --max-time 30 https://www.ashtoncentralmosque.com/api/prayer-times -o new.json
+          python3 -c "import json; d = json.load(open('new.json')); assert d['date'] and len(d['prayers']) >= 5"
+          if cmp -s new.json prayer-times.json; then rm new.json; exit 0; fi
+          mv new.json prayer-times.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prayer-times.json
+          git commit -m "Update prayer times"
+          git push
