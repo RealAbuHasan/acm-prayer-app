@@ -215,7 +215,17 @@ body.dark #menu-btn i { background: #1f3a2a; }
 
 /* No fading while the page first loads. */
 html:not(.ready) *, html:not(.ready) #brand:before { transition: none !important; }
+
+/* Self-update (src/update.js): a cover in the background colour, faded in before a reload and out after it. */
+#cover { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 1000; background: #f7efe0; opacity: 0; visibility: hidden; transition: opacity .6s ease, visibility .6s; }
+body.dark #cover, html.updating-dark #cover { background: #1f3a2a; }
+html.updating #cover { opacity: 1; visibility: visible; }
+#ticker-track { transition: opacity .6s ease; }  /* news changes fade out and in (src/ticker.js) */
 </style>
+<script>
+// After a self-update reload (src/update.js) the page starts covered in its background colour, then fades in.
+try { var u = JSON.parse(sessionStorage.getItem('acm-update')); if (u && u.fade) document.documentElement.className = 'updating' + (u.dark ? ' updating-dark' : ''); } catch (e) {}
+</script>
 </head>
 <body>
 <div id="backdrop" class="nudge"></div>
@@ -230,6 +240,7 @@ html:not(.ready) *, html:not(.ready) #brand:before { transition: none !important
 </div>
 <div id="ticker" class="nudge"><div id="ticker-track"></div></div>
 <div id="note"></div>
+<div id="cover"></div>
 
 <script>
 // The display's time: UK time by default, whatever time zone the TV is set to.
@@ -722,12 +733,24 @@ var MosqueNews = (function () {
     track.style.animationDuration = (run.offsetWidth / rem / REM_PER_SECOND).toFixed(1) + 's';
   }
 
-  // While news is moving, changes wait for the end of the loop so the text never jumps.
+  // While news is moving, changes wait for the end of the loop so the text never jumps. There the old words
+  // fade out and the new ones fade in (#ticker-track's transition), instead of switching abruptly.
+  var fading = false;
   function refresh(atLoopEnd) {
     var texts = current(), key = texts.join('\n');
-    if (key === showing || (showing && key && atLoopEnd !== true)) return;
+    if (fading || key === showing || (showing && key && atLoopEnd !== true)) return;
+    var was = showing;
     showing = key;
-    draw(texts);
+    if (!was || !key || !api.fadeMs) { draw(texts); return; }
+    fading = true;
+    track.style.opacity = '0';
+    setTimeout(function () {
+      fading = false;
+      texts = current();
+      showing = texts.join('\n');
+      draw(texts);
+      track.style.opacity = '';
+    }, api.fadeMs);
   }
 
   // "now" switches straight away instead of at the end of the loop: for news saved earlier, as the page opens.
@@ -749,7 +772,8 @@ var MosqueNews = (function () {
   setInterval(refresh, CHECK_MS);
   setInterval(load, RELOAD_MS);
 
-  return { set: set, load: load, refresh: refresh };
+  var api = { set: set, load: load, refresh: refresh, fadeMs: 600 };
+  return api;
 })();
 MosqueNews.set([{"text": "Every Friday after Jumu’ah: soft drinks, water and desi tea with biscuits on sale in the Community Centre, raising money for Ashton Community Fridge (foodbank). Cash and card accepted."}, {"text": "Join us at the mosque for Completing the Seven Books of Hadith with Shaykh Muhammad Al-Yaqoubi: full recitals of Sunan an-Nasa’i and Sunan Ibn Majah, with ijazah. Monday 21 December to Saturday 2 January.", "until": "2027-01-02T23:59"}, {"text": "Support your mosque: give your Zakat, Sadaqah or Lillah at ashtoncentralmosque.com/donate or in person."}, {"text": "Zakat Clinic: grants for people in financial hardship. Apply online at ashtoncentralmosque.com, then attend an appointment at the mosque."}]);
 MosqueNews.load();
@@ -1243,6 +1267,84 @@ var AcmMenu = (function () {
 
   return { open: open, close: close, back: back, isOpen: function () { return openNow; } };
 })();
+</script>
+<script>
+// Self-update for screens that open the page from a web host (GitHub Pages, Netlify...).
+// News needs no reload: news.js is read every five minutes (src/ticker.js). A new design does:
+// every five minutes this reads version.json beside the page (written by build.py). When it names a
+// different version, the page waits for a quiet moment, fades to its own background colour and reloads.
+// Not in the Fire TV app or a page opened from a file: those get a new design by being replaced.
+var AcmUpdate = (function () {
+  'use strict';
+  var VERSION = '952b9a523614';
+  var CHECK_MS = 5 * 60 * 1000;
+  var RETRY_MS = 30 * 60 * 1000;   // if a reload still gave the old page (a host's cache), try again after this
+  var QUIET_MINUTES = 5;           // no reload this close to a start or jama'at time
+  var KEY = 'acm-update';
+  var waiting = null;              // the newer version, once seen
+
+  function stored() {
+    try { return JSON.parse(sessionStorage.getItem(KEY)) || {}; } catch (e) { return {}; }
+  }
+
+  function minutes(hhmm) { var m = /^(\d\d):(\d\d)$/.exec(hhmm); return m ? m[1] * 60 + +m[2] : -1; }
+
+  // Not near a prayer time, not while the azan plays, not while someone is using the menu.
+  function quiet() {
+    if (window.Azan && Azan.playing()) return false;
+    if (window.AcmMenu && AcmMenu.isOpen()) return false;
+    var now = minutes(UkTime.at(Date.now()).time);
+    var cells = document.querySelectorAll('.begins, .jamaat');
+    for (var i = 0; i < cells.length; i++) {
+      var t = minutes(cells[i].textContent);
+      if (t >= 0 && Math.abs(t - now) <= QUIET_MINUTES) return false;
+    }
+    return true;
+  }
+
+  function check() {
+    if (navigator.onLine === false) return;
+    var xhr = new XMLHttpRequest();
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || xhr.status !== 200) return;
+      var v;
+      try { v = JSON.parse(xhr.responseText).version; } catch (e) { return; }
+      if (typeof v !== 'string' || !/^\w{6,40}$/.test(v) || v === VERSION) return;
+      var last = stored();
+      if (last.v === v && Date.now() - last.at < RETRY_MS) return;  // already reloaded for it: once only
+      waiting = v;
+      tick();
+    };
+    try { xhr.open('GET', 'version.json?t=' + Date.now()); xhr.timeout = 20000; xhr.send(); } catch (e) { /* try later */ }
+  }
+
+  function tick() {
+    if (!waiting || !quiet()) return;
+    try { sessionStorage.setItem(KEY, JSON.stringify({ v: waiting, at: Date.now(), fade: 1, dark: document.body.className === 'dark' })); } catch (e) { return; }
+    waiting = null;
+    document.documentElement.className += ' updating';
+    if (api.fadeMs) setTimeout(function () { api.reload(); }, api.fadeMs); else api.reload();
+  }
+
+  // The new page starts covered (the script in the template's head adds "updating"). app.js swaps the
+  // classes for "ready" after three seconds, once the colours have settled, and the cover fades away.
+  function reveal() {
+    var last = stored();
+    if (!last.fade) return;
+    last.fade = 0;
+    try { sessionStorage.setItem(KEY, JSON.stringify(last)); } catch (e) { /* fine */ }
+  }
+
+  function start() {
+    reveal();
+    setInterval(check, CHECK_MS);
+    setInterval(tick, 30 * 1000);
+  }
+
+  var api = { version: VERSION, check: check, tick: tick, quiet: quiet, start: start, fadeMs: 700, reload: function () { location.reload(); } };
+  return api;
+})();
+if (/^https?:$/.test(location.protocol)) AcmUpdate.start();
 </script>
 </body>
 </html>
