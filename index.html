@@ -1278,10 +1278,11 @@ var AcmMenu = (function () {
 // News needs no reload: news.js is read every five minutes (src/ticker.js). A new design does:
 // every five minutes this reads version.json beside the page (written by build.py). When it names a
 // different version, the page waits for a quiet moment, fades to its own background colour and reloads.
-// Not in the Fire TV app or a page opened from a file: those get a new design by being replaced.
+// In the Fire TV app, MainActivity.java does the checking and downloading, and calls quiet() and cover() here.
+// A page opened from a file gets a new design by being replaced.
 var AcmUpdate = (function () {
   'use strict';
-  var VERSION = '683c58bbaeaf';
+  var VERSION = 'dd1e5ab42dd5';
   var CHECK_MS = 5 * 60 * 1000;
   var RETRY_MS = 30 * 60 * 1000;   // if a reload still gave the old page (a host's cache), try again after this
   var QUIET_MINUTES = 5;           // no reload this close to a start or jama'at time
@@ -1325,10 +1326,16 @@ var AcmUpdate = (function () {
 
   function tick() {
     if (!waiting || !quiet()) return;
-    try { sessionStorage.setItem(KEY, JSON.stringify({ v: waiting, at: Date.now(), fade: 1, dark: document.body.className === 'dark' })); } catch (e) { return; }
+    if (!cover(waiting)) return;
     waiting = null;
-    document.documentElement.className += ' updating';
     if (api.fadeMs) setTimeout(function () { api.reload(); }, api.fadeMs); else api.reload();
+  }
+
+  // Fades to the background colour, and leaves word for the next page to start covered.
+  function cover(version) {
+    try { sessionStorage.setItem(KEY, JSON.stringify({ v: version, at: Date.now(), fade: 1, dark: document.body.className === 'dark' })); } catch (e) { return false; }
+    document.documentElement.className += ' updating';
+    return true;
   }
 
   // The new page starts covered (the script in the template's head adds "updating"). app.js swaps the
@@ -1341,12 +1348,12 @@ var AcmUpdate = (function () {
   }
 
   function start() {
-    reveal();
     setInterval(check, CHECK_MS);
     setInterval(tick, 30 * 1000);
   }
 
-  var api = { version: VERSION, check: check, tick: tick, quiet: quiet, start: start, fadeMs: 700, reload: function () { location.reload(); } };
+  var api = { version: VERSION, check: check, tick: tick, quiet: quiet, cover: cover, start: start, fadeMs: 700, reload: function () { location.reload(); } };
+  reveal();
   return api;
 })();
 if (/^https?:$/.test(location.protocol)) AcmUpdate.start();
